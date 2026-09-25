@@ -21,7 +21,7 @@ const AudioContextInstance = createContext<AudioContextType | undefined>(undefin
 export function AudioProvider({ children }: { children: ReactNode }) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [isTabVisible, setIsTabVisible] = useState(() => (typeof document !== 'undefined' ? !document.hidden : true));
-  const [isAutoPaused, setIsAutoPaused] = useState(false);
+  const isAutoPaused = false;
   const [volume, setVolumeState] = useState(0.5);
   const [audioMode, setAudioModeState] = useState<AudioMode>('rain');
 
@@ -29,10 +29,8 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const masterGainRef = useRef<GainNode | null>(null);
   const cachedNoiseBufferRef = useRef<AudioBuffer | null>(null);
   const isPlayingRef = useRef(false);
-  const wasAutoPausedRef = useRef(false);
 
-  // Track if user explicitly muted the audio manually (persisted in safeStorage)
-  // Default to false so audio is ON when user is on the website
+  // Audio Always On: default enabled is true
   const userDisabledRef = useRef<boolean>(
     safeStorage.getItem('rain-audio-enabled', 'true') === 'false'
   );
@@ -72,7 +70,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     return ctxRef.current;
   };
 
-  // Generate Warm Pink Noise Buffer for realistic rain texture (cached for fast tab switching)
+  // Generate Warm Pink Noise Buffer for realistic rain texture
   const getRainNoiseBuffer = (ctx: AudioContext, seconds = 4): AudioBuffer => {
     if (cachedNoiseBufferRef.current && cachedNoiseBufferRef.current.sampleRate === ctx.sampleRate) {
       return cachedNoiseBufferRef.current;
@@ -216,18 +214,15 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     scheduleNextDroplet(ctx, masterGain);
   }, [scheduleNextDroplet, stopSoundGenerators]);
 
-  // Start Audio Engine with smooth volume ramp
+  // Start Audio Engine with smooth volume ramp - ALWAYS ON
   const playAudio = useCallback((isManual = false) => {
     if (isManual) {
       userDisabledRef.current = false;
       safeStorage.setItem('rain-audio-enabled', 'true');
     }
 
-    // Do not play if user intentionally muted, or if the document/tab is currently hidden
+    // If user has intentionally clicked mute, respect their choice
     if (userDisabledRef.current) return;
-    if (typeof document !== 'undefined' && (document.hidden || document.visibilityState === 'hidden')) {
-      return;
-    }
 
     const ctx = getOrCreateContext();
     if (!ctx || !masterGainRef.current) return;
@@ -253,8 +248,6 @@ export function AudioProvider({ children }: { children: ReactNode }) {
 
       setIsPlaying(true);
       isPlayingRef.current = true;
-      wasAutoPausedRef.current = false;
-      setIsAutoPaused(false);
     };
 
     if (ctx.state === 'suspended') {
@@ -266,17 +259,11 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     }
   }, [startRainSound]);
 
-  // Pause Audio with smooth fade out
+  // Pause Audio with smooth fade out (when user explicitly clicks Mute)
   const pauseAudio = useCallback((isManual = true) => {
     if (isManual) {
       userDisabledRef.current = true;
       safeStorage.setItem('rain-audio-enabled', 'false');
-      wasAutoPausedRef.current = false;
-      setIsAutoPaused(false);
-    } else {
-      // Auto-paused because tab lost focus / visibility
-      wasAutoPausedRef.current = true;
-      setIsAutoPaused(true);
     }
 
     const ctx = ctxRef.current;
@@ -339,78 +326,36 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     }
   }, [isPlaying, startRainSound]);
 
-  // Tab Visibility & Focus Lifecycle Management:
-  // "web be thuk le audio off thake web thuk le jate on thake"
-  // When leaving web (switching tab, minimizing, blur) -> Audio OFF
-  // When on web (focused, visible) -> Audio ON
+  // Keep track of tab visibility for UI telemetry, but DO NOT pause audio ("audio always on")
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
     const handleVisibilityChange = () => {
-      const isHidden = document.hidden || document.visibilityState === 'hidden';
-      setIsTabVisible(!isHidden);
-
-      if (isHidden) {
-        // Tab switched away or minimized: turn audio OFF immediately
-        if (isPlayingRef.current) {
-          pauseAudio(false);
-        }
-      } else {
-        // Returned to tab: turn audio back ON if user hasn't explicitly disabled it
-        if (!userDisabledRef.current) {
-          playAudio(false);
-        }
-      }
-    };
-
-    const handleBlur = () => {
-      // Window lost focus (user moved to another program/window)
-      if (isPlayingRef.current) {
-        pauseAudio(false);
-      }
-    };
-
-    const handleFocus = () => {
-      // Window gained focus
-      if (!document.hidden && !userDisabledRef.current && wasAutoPausedRef.current) {
-        playAudio(false);
-      }
-    };
-
-    const handlePageHide = () => {
-      if (isPlayingRef.current) {
-        pauseAudio(false);
-      }
+      setIsTabVisible(!document.hidden && document.visibilityState !== 'hidden');
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('blur', handleBlur);
-    window.addEventListener('focus', handleFocus);
-    window.addEventListener('pagehide', handlePageHide);
-
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('blur', handleBlur);
-      window.removeEventListener('focus', handleFocus);
-      window.removeEventListener('pagehide', handlePageHide);
     };
-  }, [pauseAudio, playAudio]);
+  }, []);
 
-  // Initial Auto-Start When on Web ("web thuk le jate on thake"):
-  // Tries immediate autoplay, and hooks into first user gesture (touch, scroll, click, keydown)
-  // to satisfy browser autoplay requirements without user having to hunt for buttons
+  // AUDIO ALWAYS ON:
+  // 1. Immediately attempts auto-start on load
+  // 2. Automatically starts on the very first user interaction anywhere (scroll, touch, click, keydown, pointer)
+  // 3. Stays playing continuously in the background across tabs and window blur
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    // Try starting immediately if tab is visible and audio isn't user-disabled
-    if (!userDisabledRef.current && !document.hidden) {
+    // Try starting immediately
+    if (!userDisabledRef.current) {
       playAudio(false);
     }
 
-    // Modern browsers require a user interaction to resume AudioContext.
-    // As soon as the user touches, scrolls, or clicks anything on the website:
+    // Browsers require initial user interaction before AudioContext emits sound.
+    // As soon as the user touches, scrolls, moves or clicks anything on the website:
     const handleFirstGesture = () => {
-      if (!userDisabledRef.current && !document.hidden && !isPlayingRef.current) {
+      if (!userDisabledRef.current && !isPlayingRef.current) {
         playAudio(false);
       }
     };

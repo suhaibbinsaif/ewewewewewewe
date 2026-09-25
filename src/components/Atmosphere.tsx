@@ -563,14 +563,12 @@ export function Atmosphere() {
                     <Volume2 className="w-3 h-3 text-lime-400" />
                     <span>Rain Audio FX</span>
                   </span>
-                  <span className={`text-[9px] font-mono font-bold ${isRainAudioPlaying ? 'text-lime-400' : isAutoPaused ? 'text-amber-400' : 'text-gray-500'}`}>
-                    {isRainAudioPlaying ? 'ACTIVE // PLAYING' : isAutoPaused ? 'STANDBY // TAB INACTIVE' : 'MUTED'}
+                  <span className={`text-[9px] font-mono font-bold ${isRainAudioPlaying ? 'text-lime-400' : 'text-gray-500'}`}>
+                    {isRainAudioPlaying ? 'ALWAYS ON // PLAYING' : 'MUTED'}
                   </span>
                 </div>
-                <span className="text-[8px] font-mono text-gray-500">
-                  {isAutoPaused
-                    ? '⏸ Tab inactive: audio muted. Resumes automatically on return.'
-                    : '⚡ Smart Playback: Active on site, auto-mutes when away from tab.'}
+                <span className="text-[8px] font-mono text-gray-400">
+                  ⚡ Always On: Non-stop procedural rain ambience playing continuously across all tabs.
                 </span>
 
                 <div className="flex items-center gap-2">

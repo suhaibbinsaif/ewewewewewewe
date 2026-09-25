@@ -1,98 +1,241 @@
-import { createContext, useContext, useState, ReactNode, useCallback, useRef, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { Terminal, X } from 'lucide-react';
+import { createContext, useContext, useState, ReactNode, useCallback, useEffect } from 'react';
 
-interface Toast {
+export type BroadcastStatus = 'unread' | 'reading' | 'read' | 'dismissing' | 'archived';
+
+export interface SystemBroadcastItem {
   id: string;
   message: string;
+  timestamp: string;
+  timeMs: number;
+  status: BroadcastStatus;
+  type?: 'system' | 'network' | 'action' | 'security';
 }
 
-interface ToastContextType {
-  addToast: (message: string) => void;
+export interface ToastContextType {
+  toasts: SystemBroadcastItem[];
+  archivedToasts: SystemBroadcastItem[];
+  addToast: (message: string, type?: 'system' | 'network' | 'action' | 'security') => string;
   removeToast: (id: string) => void;
+  markAsRead: (id: string) => void;
+  dismissToast: (id: string) => void;
+  markAllAsRead: () => void;
+  dismissAll: () => void;
+  restoreToast: (id: string) => void;
+  clearArchive: () => void;
+  isArchiveOpen: boolean;
+  setIsArchiveOpen: React.Dispatch<React.SetStateAction<boolean>>;
+}
+
+interface ToastState {
+  toasts: SystemBroadcastItem[];
+  archivedToasts: SystemBroadcastItem[];
 }
 
 const ToastContext = createContext<ToastContextType | undefined>(undefined);
 
-export function ToastProvider({ children }: { children: ReactNode }) {
-  const [toasts, setToasts] = useState<Toast[]>([]);
-  const timeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+function generateBroadcastId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `tx_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 9)}`;
+}
 
-  const removeToast = useCallback((id: string) => {
-    const existing = timeoutsRef.current.get(id);
-    if (existing) {
-      clearTimeout(existing);
-      timeoutsRef.current.delete(id);
+function loadInitialArchive(): SystemBroadcastItem[] {
+  try {
+    const saved = localStorage.getItem('shadow_broadcast_archive');
+    if (!saved) return [];
+    const parsed = JSON.parse(saved);
+    if (!Array.isArray(parsed)) return [];
+
+    const seenIds = new Set<string>();
+    const sanitized: SystemBroadcastItem[] = [];
+
+    for (const item of parsed) {
+      if (item && typeof item === 'object' && typeof item.id === 'string' && !seenIds.has(item.id)) {
+        seenIds.add(item.id);
+        sanitized.push({
+          id: item.id,
+          message: String(item.message || ''),
+          timestamp: String(item.timestamp || ''),
+          timeMs: Number(item.timeMs) || Date.now(),
+          status: item.status === 'read' ? 'read' : 'archived',
+          type: item.type || 'system',
+        });
+      }
     }
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
+    return sanitized.slice(0, 60);
+  } catch {
+    return [];
+  }
+}
 
-  const addToast = useCallback((message: string) => {
-    const id = Math.random().toString(36).substring(2, 9);
-    setToasts((prev) => {
-      // Keep up to 3 most recent toasts
-      const trimmed = prev.length >= 3 ? prev.slice(prev.length - 2) : prev;
-      return [...trimmed, { id, message }];
+export function ToastProvider({ children }: { children: ReactNode }) {
+  // Unified state to guarantee atomic updates between active and archived broadcasts
+  const [state, setState] = useState<ToastState>(() => ({
+    toasts: [],
+    archivedToasts: loadInitialArchive(),
+  }));
+
+  const [isArchiveOpen, setIsArchiveOpen] = useState(false);
+
+  // Sync archive to localStorage for persistence across reloads (guaranteed deduplicated)
+  useEffect(() => {
+    try {
+      localStorage.setItem('shadow_broadcast_archive', JSON.stringify(state.archivedToasts.slice(0, 60)));
+    } catch {
+      // LocalStorage quota error safe fallback
+    }
+  }, [state.archivedToasts]);
+
+  const addToast = useCallback((message: string, type: 'system' | 'network' | 'action' | 'security' = 'system'): string => {
+    const id = generateBroadcastId();
+    const now = new Date();
+    const timestamp = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+    const newItem: SystemBroadcastItem = {
+      id,
+      message,
+      timestamp,
+      timeMs: now.getTime(),
+      status: 'unread',
+      type,
+    };
+
+    setState((prev) => {
+      // Prevent duplicate IDs if rapid calls occur
+      const cleanPrevToasts = prev.toasts.filter((t) => t.id !== id);
+      const maxActive = 4;
+      const trimmed = cleanPrevToasts.length >= maxActive ? cleanPrevToasts.slice(cleanPrevToasts.length - (maxActive - 1)) : cleanPrevToasts;
+      return {
+        ...prev,
+        toasts: [...trimmed, newItem],
+      };
     });
 
-    const timer = setTimeout(() => {
-      removeToast(id);
-    }, 4500);
+    return id;
+  }, []);
 
-    timeoutsRef.current.set(id, timer);
-  }, [removeToast]);
+  const markAsRead = useCallback((id: string) => {
+    setState((prev) => {
+      const target = prev.toasts.find((t) => t.id === id);
+      if (!target) return prev;
 
-  useEffect(() => {
-    return () => {
-      timeoutsRef.current.forEach((timer) => clearTimeout(timer));
-      timeoutsRef.current.clear();
-    };
+      const updatedItem: SystemBroadcastItem = { ...target, status: 'read' };
+      const nextToasts = prev.toasts.filter((t) => t.id !== id);
+      const nextArchive = [
+        updatedItem,
+        ...prev.archivedToasts.filter((a) => a.id !== id),
+      ].slice(0, 60);
+
+      return {
+        toasts: nextToasts,
+        archivedToasts: nextArchive,
+      };
+    });
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setState((prev) => {
+      const target = prev.toasts.find((t) => t.id === id);
+      if (!target) return prev;
+
+      const updatedItem: SystemBroadcastItem = { ...target, status: 'archived' };
+      const nextToasts = prev.toasts.filter((t) => t.id !== id);
+      const nextArchive = [
+        updatedItem,
+        ...prev.archivedToasts.filter((a) => a.id !== id),
+      ].slice(0, 60);
+
+      return {
+        toasts: nextToasts,
+        archivedToasts: nextArchive,
+      };
+    });
+  }, []);
+
+  const removeToast = useCallback((id: string) => {
+    dismissToast(id);
+  }, [dismissToast]);
+
+  const markAllAsRead = useCallback(() => {
+    setState((prev) => {
+      if (prev.toasts.length === 0) return prev;
+
+      const activeIds = new Set(prev.toasts.map((t) => t.id));
+      const newReads = prev.toasts.map((t) => ({ ...t, status: 'read' as BroadcastStatus }));
+      const remainingArchive = prev.archivedToasts.filter((a) => !activeIds.has(a.id));
+
+      return {
+        toasts: [],
+        archivedToasts: [...newReads, ...remainingArchive].slice(0, 60),
+      };
+    });
+  }, []);
+
+  const dismissAll = useCallback(() => {
+    setState((prev) => {
+      if (prev.toasts.length === 0) return prev;
+
+      const activeIds = new Set(prev.toasts.map((t) => t.id));
+      const newDismissed = prev.toasts.map((t) => ({ ...t, status: 'archived' as BroadcastStatus }));
+      const remainingArchive = prev.archivedToasts.filter((a) => !activeIds.has(a.id));
+
+      return {
+        toasts: [],
+        archivedToasts: [...newDismissed, ...remainingArchive].slice(0, 60),
+      };
+    });
+  }, []);
+
+  const restoreToast = useCallback((id: string) => {
+    setState((prev) => {
+      const target = prev.archivedToasts.find((a) => a.id === id);
+      if (!target) return prev;
+
+      // Assign a fresh ID upon restoration to guarantee zero key collisions
+      const freshId = generateBroadcastId();
+      const restoredItem: SystemBroadcastItem = {
+        ...target,
+        id: freshId,
+        status: 'unread',
+      };
+
+      // Strip original item from archive and filter out any existing item with target.id from active toasts
+      const nextArchive = prev.archivedToasts.filter((a) => a.id !== id);
+      const nextToasts = prev.toasts.filter((t) => t.id !== id && t.id !== freshId);
+
+      return {
+        toasts: [...nextToasts, restoredItem],
+        archivedToasts: nextArchive,
+      };
+    });
+  }, []);
+
+  const clearArchive = useCallback(() => {
+    setState((prev) => ({
+      ...prev,
+      archivedToasts: [],
+    }));
   }, []);
 
   return (
-    <ToastContext.Provider value={{ addToast, removeToast }}>
+    <ToastContext.Provider
+      value={{
+        toasts: state.toasts,
+        archivedToasts: state.archivedToasts,
+        addToast,
+        removeToast,
+        markAsRead,
+        dismissToast,
+        markAllAsRead,
+        dismissAll,
+        restoreToast,
+        clearArchive,
+        isArchiveOpen,
+        setIsArchiveOpen,
+      }}
+    >
       {children}
-      <div 
-        role="region"
-        aria-live="polite"
-        aria-label="System Notifications"
-        className="fixed top-20 sm:top-24 right-4 left-4 sm:left-auto sm:right-6 z-[200] flex flex-col gap-2.5 pointer-events-none max-w-[calc(100vw-2rem)] sm:max-w-sm"
-      >
-        <AnimatePresence>
-          {toasts.map((toast) => (
-            <motion.div
-              key={toast.id}
-              initial={{ opacity: 0, y: -10, scale: 0.95 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, x: 20, scale: 0.95 }}
-              transition={{ duration: 0.25 }}
-              className="bg-black/90 backdrop-blur-md border border-lime-500/40 p-3.5 rounded-sm shadow-[0_4px_24px_rgba(0,0,0,0.7)] flex items-start gap-3 pointer-events-auto group relative cursor-pointer"
-              onClick={() => removeToast(toast.id)}
-            >
-              <Terminal className="w-4 h-4 text-lime-400 mt-0.5 shrink-0" />
-              <div className="flex-1 min-w-0 pr-4">
-                <div className="text-[10px] text-lime-400/90 font-mono uppercase tracking-widest mb-0.5 font-bold">
-                  &gt; SYSTEM BROADCAST
-                </div>
-                <div className="text-xs sm:text-sm text-gray-200 font-mono break-words">
-                  {toast.message}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  removeToast(toast.id);
-                }}
-                className="text-gray-500 hover:text-white transition-colors p-1"
-                aria-label="Dismiss notification"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </motion.div>
-          ))}
-        </AnimatePresence>
-      </div>
     </ToastContext.Provider>
   );
 }

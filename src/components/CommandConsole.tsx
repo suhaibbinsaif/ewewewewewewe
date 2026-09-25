@@ -22,7 +22,7 @@ export function CommandConsole() {
   const listRef = useRef<HTMLUListElement>(null);
   const { openModal } = useAuth();
   const { cycleTheme, theme } = useTheme();
-  const { addToast } = useToast();
+  const { addToast, setIsArchiveOpen, markAllAsRead, dismissAll } = useToast();
   const { isPlaying: isRainAudioPlaying, toggleAudio: toggleRainAudio } = useAudio();
 
   const commands: CommandItem[] = [
@@ -160,6 +160,33 @@ export function CommandConsole() {
       action: () => {
         toggleRainAudio();
         addToast(isRainAudioPlaying ? 'Audio muted.' : 'Atmospheric rain sound started.');
+      },
+    },
+    {
+      id: 'archive',
+      name: 'archive',
+      desc: 'Open System Broadcast Archive log to view read and dismissed transmissions',
+      category: 'action',
+      action: () => {
+        setIsArchiveOpen(true);
+      },
+    },
+    {
+      id: 'readall',
+      name: 'readall',
+      desc: 'Mark all active system broadcasts as read with subtle fade animation and archive',
+      category: 'action',
+      action: () => {
+        markAllAsRead();
+      },
+    },
+    {
+      id: 'dismissall',
+      name: 'dismissall',
+      desc: 'Dismiss all active system broadcasts to archive to reduce screen clutter',
+      category: 'action',
+      action: () => {
+        dismissAll();
       },
     },
   ];
